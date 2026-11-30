@@ -915,12 +915,16 @@ bool Job::Install(const fs::path& app, const Source& source) {
           const fs::path old_xexp = FindChild(game, "default.xexp");
           if (!old_xexp.empty()) fs::remove(old_xexp, ec);
           fs::rename(xexp, game / "default.xexp", ec);
-          const fs::path old_update = FindChild(game, "update");
-          if (!old_update.empty()) fs::remove_all(old_update, ec);
-          fs::rename(part, game / "update", ec);
+          // (the patch's move checked by itself: the calls after it would clear its error)
+          if (!ec) {
+            const fs::path old_update = FindChild(game, "update");
+            if (!old_update.empty()) fs::remove_all(old_update, ec);
+            fs::rename(part, game / "update", ec);
+          }
           if (ec) {
-            fs::remove_all(tmp, ec);
+            // (the reason first: removing the folder sets `ec` again)
             result = "Couldn't put Title Update 9 in place (" + ec.message() + ").";
+            fs::remove_all(tmp, ec);
             return false;
           }
         }
@@ -1018,6 +1022,12 @@ bool Job::Install(const fs::path& app, const Source& source) {
         }
         fs::remove_all(dest, ec);
         fs::rename(tmp, dest, ec);
+        if (ec) {
+          // (the package stays in install/: it's the only copy of the save)
+          result = "Importing " + source.label + " failed: couldn't put the save in place (" + ec.message() + ").";
+          fs::remove_all(tmp, ec);
+          return false;
+        }
         // its header, as the runtime writes one (ContentManager::WriteContentHeaderFile)
         rex::system::xam::XCONTENT_AGGREGATE_DATA data{};
         std::memset(&data, 0, sizeof(data));
@@ -1183,11 +1193,7 @@ uint64_t Job::LeftoverBytes() const {
 
 bool Job::DeleteLeftovers(const fs::path& app) {
   const std::vector<fs::path> files = Leftovers();
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    leftovers_.clear();
-  }
-  return Start("Deleting the installed files from install/", [files](std::string& result) {
+  const bool started = Start("Deleting the installed files from install/", [files](std::string& result) {
     uint64_t freed = 0;
     for (const fs::path& f : files) {
       std::error_code ec;
@@ -1197,6 +1203,12 @@ bool Job::DeleteLeftovers(const fs::path& app) {
     result = "Deleted the installed files from install/ (" + Gb(freed) + " freed).";
     return true;
   });
+  // (another job running: the list stays, to delete or keep them later)
+  if (started) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    leftovers_.clear();
+  }
+  return started;
 }
 
 void Job::KeepLeftovers(const fs::path& app) {
@@ -1243,8 +1255,11 @@ void PlacePendingSaves(const fs::path& saves_root, uint64_t xuid) {
   // (nothing of it left but empty folders: gone)
   ec.clear();
   bool empty = true;
-  for (fs::recursive_directory_iterator it(saves_root / "_import", ec), end; !ec && it != end; it.increment(ec))
-    if (it->is_regular_file()) empty = false;
+  for (fs::recursive_directory_iterator it(saves_root / "_import", ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code ec2;
+    // (one it can't tell is kept: it may be a save)
+    if (it->is_regular_file(ec2) || ec2) empty = false;
+  }
   if (!ec && empty) fs::remove_all(saves_root / "_import", ec);
 }
 

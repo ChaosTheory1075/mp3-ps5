@@ -19,15 +19,18 @@ $ErrorActionPreference = "Stop"
 $base = "ftp://${Ps5}:${Port}${Dest}/${TitleId}"
 
 function Send-File([string]$From, [string]$To) {
-    $url = "$base/$To" -replace '(?<!:)//', '/'
-    Write-Host ("  {0} ({1:N0} MB)" -f $To, ((Get-Item $From).Length / 1MB))
-    & curl.exe -s -S --ftp-create-dirs -T $From $url
+    # Each part of the path percent-encoded: curl refuses a URL with a space in it, and cuts a name
+    # at '#' or '?'. --globoff: '[', ']', '{' and '}' in a name are part of it, not a range or a list.
+    $path = (($To -split '/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+    $url = "$base/$path" -replace '(?<!:)//', '/'
+    Write-Host ("  {0} ({1:N0} MB)" -f $To, ((Get-Item -LiteralPath $From).Length / 1MB))
+    & curl.exe -s -S --globoff --ftp-create-dirs -T $From $url
     if ($LASTEXITCODE -ne 0) { throw "upload failed: $From" }
 }
 
 function Send-Tree([string]$From, [string]$To) {
-    $root = (Resolve-Path $From).Path.TrimEnd('\')
-    foreach ($f in Get-ChildItem $root -Recurse -File) {
+    $root = (Resolve-Path -LiteralPath $From).Path.TrimEnd('\')
+    foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File) {
         Send-File $f.FullName ("$To" + $f.FullName.Substring($root.Length + 1).Replace('\', '/'))
     }
 }
@@ -39,7 +42,7 @@ Write-Host "==> The app folder -> $Dest/$TitleId/"
 Send-Tree $AppDir ""
 
 foreach ($f in $Files) {
-    $item = Get-Item $f
+    $item = Get-Item -LiteralPath $f
     Write-Host "==> $($item.Name) -> install/"
     if ($item.PSIsContainer) { Send-Tree $item.FullName "install/$($item.Name)/" }
     else { Send-File $item.FullName "install/$($item.Name)" }

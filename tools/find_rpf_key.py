@@ -28,7 +28,7 @@ def main():
         last = f.read(16)
     zero = bytes(16)
     print(f"{len(exe)} bytes, step {step}, last TOC block {last.hex()}", flush=True)
-    for off in range(0, len(exe) - 32, step):
+    for off in range(0, len(exe) - 32 + 1, step):
         key = exe[off:off + 32]
         if key.count(0) > 8:  # (a key isn't mostly zeros)
             continue
